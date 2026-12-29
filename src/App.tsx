@@ -7,7 +7,11 @@ import { PrivacyDashboard } from "./components/PrivacyDashboard";
 import { Settings as SettingsComponent } from "./components/Settings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { tauriApi } from "./lib/tauri";
-import { initialStartupState, startupReducer } from "./lib/startup";
+import {
+  initialStartupState,
+  startupIssueMessage,
+  startupReducer,
+} from "./lib/startup";
 import { AuthorizationStatus, CodeEntry } from "./types/tauri";
 
 type View = "main" | "privacy" | "settings";
@@ -39,10 +43,10 @@ function App() {
       try {
         const recentCodes = await tauriApi.getCodes();
         setCodes(recentCodes);
-      } catch {
+      } catch (issue) {
         dispatchStartup({
           type: "failed",
-          error: "Failed to load OTP codes.",
+          error: startupIssueMessage(issue),
         });
       }
 
@@ -104,13 +108,10 @@ function App() {
         </p>
         <button
           type="button"
-          onClick={() => {
-            dispatchStartup({ type: "reset" });
-            window.location.reload();
-          }}
+          onClick={handleQuit}
           className="text-[11px] text-foreground/50 underline underline-offset-2 hover:text-foreground transition-colors"
         >
-          Retry
+          Quit OTPBar
         </button>
       </div>
     );

@@ -39,6 +39,23 @@ The release workflow re-runs all gates, builds the DMG, verifies code signing,
 notarization, stapling, and Gatekeeper assessment, creates SHA-256 checksums,
 and only then publishes the GitHub release.
 
+## v2 startup acceptance
+
+Run `cargo test --manifest-path src-tauri/Cargo.toml --bin otpbar startup_activation_tests`
+on the build Mac. These tests invoke the same bootstrap used by the desktop app
+with a temporary state directory and in-memory secret store. They cover a fresh
+install, legacy migration, restart, another open instance, invalid legacy data,
+and a missing key. An empty fake mailbox verifies that only ready startup can
+begin monitoring. No Gmail authorization, user mailbox, or signing credentials
+are needed for this test.
+
+Before tagging, also launch the built application in a disposable macOS user
+profile. Confirm the menu bar opens, quitting and relaunching works, and the
+disconnected state remains usable without signing in. Keep this manual check
+separate from the automated fixture tests. Neither one certifies Google OAuth,
+Gatekeeper, notarization, or signing; the release workflow checks the latter
+three.
+
 ## Update policy
 
 OTPBar does not currently include an in-app updater. Install newer releases

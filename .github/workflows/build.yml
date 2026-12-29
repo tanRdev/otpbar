@@ -2,7 +2,7 @@ name: build-and-test
 
 on:
   push:
-    branches: [main]
+    branches: [main, dot/otpbar-migration-and-reliability]
   pull_request:
     branches: [main]
 

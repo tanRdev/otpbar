@@ -15,7 +15,7 @@
 OTPBar watches unread Gmail messages, normalizes MIME safely, classifies likely 4–8 digit OTPs, and surfaces recent codes from the menu bar. Gmail access is read-only, processing stays on-device, automatic copying requires consent, and credentials live in macOS Keychain.
 
 > [!IMPORTANT]
-> OTPBar v2 is under active development on `main`; no v2 binary has been released. Monitoring remains fail-closed until the encrypted-store migration bootstrap is connected to the scheduler. Build from source for development and review, not daily use.
+> OTPBar v2 is under active development on `main`; no v2 binary has been released. The desktop bootstrap connects encrypted-store migration to the scheduler. Monitoring stays stopped if local startup fails or authorization is not connected. Build from source for development and review, not daily use.
 
 ## Highlights
 
@@ -109,4 +109,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Please run `npm run verify:code` before 
 
 [MIT](LICENSE)
 
-_Last reviewed: July 2026._
+_Before publishing a release, verify the signed macOS bundle on a clean Mac; a source or frontend test is not a substitute for that check._

@@ -14,6 +14,8 @@ mod history;
 mod pasteboard_clipboard;
 mod preferences;
 mod privacy;
+#[cfg(test)]
+mod startup_activation_tests;
 mod types;
 
 use tauri::{
@@ -50,12 +52,14 @@ use otpbar::{
         },
         scheduler::{MigrationReadiness, MonitoringHealth},
     },
+    ports::SecretStore,
     settings::{AcceptancePolicySnapshot, Settings},
     state_store::{
         acceptance::{AcceptanceStartup, MessageAcceptance},
         history::HistoryEntry,
-        FirstRunCreationOutcome, KeychainSecretStore, MigrationStartupOutcome, PlaintextMigration,
-        SecretStartupOutcome, StartupOutcome, StateKey, StateStoreInitializer, SystemRandom,
+        FirstRunCreationOutcome, KeychainSecretStore, MigrationStartupOutcome, OpenError,
+        PlaintextMigration, RecoveryReason, SecretStartupOutcome, StartupOutcome, StateKey,
+        StateStoreInitializer, SystemRandom,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -172,6 +176,14 @@ struct ActiveAcceptance {
     policy: AcceptancePolicySnapshot,
 }
 
+fn migration_readiness(result: &Result<ActiveAcceptance, StartupIssue>) -> MigrationReadiness {
+    if result.is_ok() {
+        MigrationReadiness::Ready
+    } else {
+        MigrationReadiness::Blocked
+    }
+}
+
 fn state_store_path() -> Option<std::path::PathBuf> {
     let mut path = dirs::config_dir()?;
     path.push("otpbar");
@@ -180,40 +192,48 @@ fn state_store_path() -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// Runs the durable startup sequence: exclusive store lock, Keychain key,
-/// legacy plaintext migration, effect cancellation. Returns `None` when any
-/// step requires recovery; the caller must leave intake stopped in that case.
-fn activate_state_store() -> Option<ActiveAcceptance> {
-    let path = state_store_path()?;
-    let initializer = match StateStoreInitializer::open(path) {
-        Ok(initializer) => initializer,
-        Err(_) => {
-            log::error!("State store lock could not be acquired; intake stays stopped.");
-            return None;
-        }
-    };
+/// Public, closed startup error codes. Never serialize platform error text or paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum StartupIssue {
+    StorageUnavailable,
+    StoreInUse,
+    KeyUnavailable,
+    RecoveryRequired,
+    DurabilityPending,
+}
+
+fn activate_state_store() -> Result<ActiveAcceptance, StartupIssue> {
+    let path = state_store_path().ok_or(StartupIssue::StorageUnavailable)?;
+    activate_store_at(path, &mut KeychainSecretStore)
+}
+
+fn activate_store_at(
+    path: std::path::PathBuf,
+    secrets: &mut impl SecretStore,
+) -> Result<ActiveAcceptance, StartupIssue> {
+    let initializer = StateStoreInitializer::open(path).map_err(|error| match error {
+        OpenError::StoreInUse => StartupIssue::StoreInUse,
+        OpenError::Unavailable => StartupIssue::StorageUnavailable,
+    })?;
     let mut random = SystemRandom;
-    let secret = match initializer.initialize_from_secrets(&KeychainSecretStore) {
-        Ok(secret) => secret,
-        Err(_) => {
-            log::error!("State key could not be read; intake stays stopped.");
-            return None;
-        }
-    };
+    let secret = initializer
+        .initialize_from_secrets(secrets)
+        .map_err(|_| StartupIssue::KeyUnavailable)?;
     let (outcome, key) = match secret {
         SecretStartupOutcome::Initialized { outcome, key } => (outcome, key),
         SecretStartupOutcome::FirstRunNeedsKey(capability) => {
-            match capability.create(&mut KeychainSecretStore, &mut random) {
+            match capability.create(secrets, &mut random) {
                 Ok(FirstRunCreationOutcome::KeyCreated { key, outcome }) => (outcome, key),
-                _ => {
-                    log::error!("First-run state key could not be created; intake stays stopped.");
-                    return None;
-                }
+                Err(_) => return Err(StartupIssue::KeyUnavailable),
+                Ok(_) => return Err(StartupIssue::RecoveryRequired),
             }
         }
-        SecretStartupOutcome::RecoveryRequired(_) => {
-            log::error!("State store requires recovery; intake stays stopped.");
-            return None;
+        SecretStartupOutcome::RecoveryRequired(recovery) => {
+            return Err(match recovery.reason() {
+                RecoveryReason::KeychainUnavailable => StartupIssue::KeyUnavailable,
+                _ => StartupIssue::RecoveryRequired,
+            });
         }
     };
     let now = SystemClock.now();
@@ -228,25 +248,22 @@ fn activate_state_store() -> Option<ActiveAcceptance> {
             match MessageAcceptance::restore_loaded(loaded, key.clone(), random, now) {
                 Ok(AcceptanceStartup::Ready(acceptance)) => acceptance,
                 Ok(AcceptanceStartup::BarrierPending(_)) => {
-                    log::warn!("Startup cancellation is durability-pending; intake stays stopped.");
-                    return None;
+                    return Err(StartupIssue::DurabilityPending);
                 }
                 Err(_) => {
-                    log::error!("Startup state could not be activated; intake stays stopped.");
-                    return None;
+                    return Err(StartupIssue::RecoveryRequired);
                 }
             }
         }
         MigrationStartupOutcome::Unchanged(StartupOutcome::RecoveryRequired(_))
         | MigrationStartupOutcome::RecoveryRequired { .. } => {
-            log::error!("State migration requires recovery; intake stays stopped.");
-            return None;
+            return Err(StartupIssue::RecoveryRequired);
         }
     };
     let policy = acceptance
         .acceptance_policy()
         .unwrap_or_else(|| AcceptancePolicySnapshot::from(Settings::new().snapshot()));
-    Some(ActiveAcceptance {
+    Ok(ActiveAcceptance {
         acceptance: std::sync::Arc::new(tokio::sync::Mutex::new(acceptance)),
         key,
         policy,
@@ -318,7 +335,9 @@ fn main() {
             };
             publish_authorization_status(app_handle, authorization.clone());
             let activation = activate_state_store();
-            let pipeline = activation.as_ref().map(|active| {
+            let issue = activation.as_ref().err().copied();
+            app.manage(issue);
+            let pipeline = activation.as_ref().ok().map(|active| {
                 IntakePipeline::new(
                     active.acceptance.clone(),
                     active.key.clone(),
@@ -328,7 +347,8 @@ fn main() {
             });
             let monitoring = spawn_production_monitoring(authorization.clone(), pipeline);
             publish_monitoring_health(app.handle().clone(), monitoring.clone());
-            if let Some(active) = activation {
+            let readiness = migration_readiness(&activation);
+            if let Ok(active) = activation {
                 let initial_codes: Vec<CodeEntry> = tauri::async_runtime::block_on(async {
                     active
                         .acceptance
@@ -342,19 +362,16 @@ fn main() {
                 let state = app.state::<AppState>();
                 *tauri::async_runtime::block_on(state.recent_codes.lock()) = initial_codes;
                 app.manage(Some(active.acceptance));
-                let handle = monitoring.clone();
-                tauri::async_runtime::spawn(async move {
-                    if handle
-                        .set_migration_readiness(MigrationReadiness::Ready)
-                        .await
-                        .is_err()
-                    {
-                        log::error!("Migration readiness never reached the monitoring owner.");
-                    }
-                });
             } else {
+                log::warn!("Local startup blocked: {issue:?}; monitoring stays stopped.");
                 app.manage(None::<SharedAcceptance>);
             }
+            let handle = monitoring.clone();
+            tauri::async_runtime::spawn(async move {
+                if handle.set_migration_readiness(readiness).await.is_err() {
+                    log::error!("Startup readiness never reached the monitoring owner.");
+                }
+            });
             app.manage(monitoring);
             app.manage(authorization);
             setup_menubar(app)?;
@@ -480,7 +497,13 @@ fn lease_duration(timeout_seconds: u64) -> Result<LeaseDuration, ErrorEnvelope> 
 
 // Tauri commands - must return Result for async commands with State
 #[tauri::command]
-async fn get_codes(state: State<'_, AppState>) -> Result<Vec<CodeEntry>, ()> {
+async fn get_codes(
+    state: State<'_, AppState>,
+    issue: State<'_, Option<StartupIssue>>,
+) -> Result<Vec<CodeEntry>, StartupIssue> {
+    if let Some(issue) = *issue.inner() {
+        return Err(issue);
+    }
     Ok(state.recent_codes.lock().await.clone())
 }
 

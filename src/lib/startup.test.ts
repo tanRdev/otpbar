@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { initialStartupState, startupReducer } from "./startup";
+import {
+  initialStartupState,
+  startupIssueMessage,
+  startupReducer,
+} from "./startup";
 
 describe("startupReducer", () => {
   it("finishes a successful startup", () => {
@@ -29,6 +33,22 @@ describe("startupReducer", () => {
 
     expect(startupReducer(degraded, { type: "reset" })).toEqual(
       initialStartupState,
+    );
+  });
+});
+
+describe("local startup diagnostics", () => {
+  it("shows an actionable failure and never displays arbitrary error payloads", () => {
+    expect(startupIssueMessage("store_in_use")).toContain("Quit both copies");
+    expect(startupIssueMessage("recovery_required")).toContain("Preserve");
+    expect(startupIssueMessage("key_unavailable")).toContain("Keychain");
+    expect(startupIssueMessage("durability_pending")).toContain("saved change");
+    expect(startupIssueMessage("storage_unavailable")).toContain("permissions");
+    expect(startupIssueMessage({ detail: "private fixture" })).toEqual(
+      startupIssueMessage("unknown"),
+    );
+    expect(startupIssueMessage("private fixture")).not.toContain(
+      "private fixture",
     );
   });
 });
