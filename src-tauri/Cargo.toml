@@ -42,6 +42,8 @@ fs2 = "=0.4.3"
 libc = "=0.2.180"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# keyring 3 otherwise uses an ephemeral, per-entry mock on macOS.
+keyring = { version = "3.0", features = ["apple-native"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSPasteboard"] }
 objc2-foundation = { version = "0.3", features = ["NSString"] }

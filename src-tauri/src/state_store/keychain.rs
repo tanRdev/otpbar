@@ -75,6 +75,16 @@ fn storage_error(detail: String) -> ErrorEnvelope {
 mod tests {
     use super::{map_read_result, verify_delete_results};
 
+    // Query backend metadata only: never open, write, or read a Keychain entry.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_backend_persists_credentials_across_restarts() {
+        assert!(matches!(
+            keyring::default::default_credential_builder().persistence(),
+            keyring::credential::CredentialPersistence::UntilDelete
+        ));
+    }
+
     #[test]
     fn missing_entry_is_not_an_error() {
         assert!(matches!(
