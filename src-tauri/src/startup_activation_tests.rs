@@ -169,3 +169,70 @@ fn fresh_install_is_ready_and_invalid_legacy_is_preserved() {
     );
     assert_eq!(fs::read(legacy).unwrap(), b"invalid fixture");
 }
+
+// Re-exec the native test binary: locks and in-memory state cannot survive
+// between the two activations. Only this private fixture supplies credentials.
+#[cfg(unix)]
+#[test]
+fn migrated_history_survives_a_new_process() {
+    use std::{env, os::unix::fs::PermissionsExt, process::Command};
+    const STAGE: &str = "OTPBAR_SYNTHETIC_RESTART_STAGE";
+    const TEST: &str = "startup_activation_tests::migrated_history_survives_a_new_process";
+    if let Ok(stage) = env::var(STAGE) {
+        let dir = env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(
+            dir.parent().unwrap(),
+            env::temp_dir().canonicalize().unwrap()
+        );
+        assert!(dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("otpbar-activation-"));
+        assert!(matches!(stage.as_str(), "migrate" | "restore"));
+        let fixture_key = dir.join("test-only.key");
+        let fixture_id = dir.join("test-only.id");
+        let mut secrets = FixtureSecrets(if stage == "restore" {
+            Some(fs::read(&fixture_key).unwrap())
+        } else {
+            None
+        });
+        let active = activate_store_at(dir.join("state.bin"), &mut secrets).unwrap();
+        let acceptance = active.acceptance.try_lock().unwrap();
+        let rows = acceptance.history_entries();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].code(), "synthetic-only");
+        let id = rows[0].id().as_str();
+        if stage == "migrate" {
+            fs::write(fixture_key, secrets.0.unwrap()).unwrap();
+            fs::write(fixture_id, id).unwrap();
+        } else {
+            assert_eq!(id, fs::read_to_string(fixture_id).unwrap());
+        }
+        return;
+    }
+
+    let fixture = FixtureDirectory::new();
+    fs::set_permissions(&fixture.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let legacy = fixture.0.join(LEGACY_HISTORY_FILE_NAME);
+    let rows = serde_json::json!([{
+        "code": "synthetic-only", "sender": "fixture.invalid", "provider": "Fixture",
+        "timestamp": SystemClock.now().unix_millis(), "message_id": "synthetic-message"
+    }]);
+    fs::write(&legacy, serde_json::to_vec(&rows).unwrap()).unwrap();
+    for stage in ["migrate", "restore"] {
+        let result = Command::new(env::current_exe().unwrap())
+            .current_dir(&fixture.0)
+            .env(STAGE, stage)
+            .args(["--exact", TEST])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{stage} failed: {}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(fixture.0.join("state.bin").is_file());
+        assert!(!legacy.exists());
+    }
+}

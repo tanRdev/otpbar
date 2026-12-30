@@ -45,7 +45,9 @@ Run `cargo test --manifest-path src-tauri/Cargo.toml --bin otpbar startup_activa
 on the build Mac. These tests invoke the same bootstrap used by the desktop app
 with a temporary state directory and in-memory secret store. They cover a fresh
 install, legacy migration, restart, another open instance, invalid legacy data,
-and a missing key. An empty fake mailbox verifies that only ready startup can
+and a missing key. On macOS, two independent test processes also verify that a
+migrated row survives a restart with the same ID, using only a disposable
+fixture credential. An empty fake mailbox verifies that only ready startup can
 begin monitoring. No Gmail authorization, user mailbox, or signing credentials
 are needed for this test.
 
