@@ -104,8 +104,10 @@ fn publish_authorization_status(app: tauri::AppHandle, authorization: Authorizat
         {
             log::warn!("Authorization status could not be published.");
         }
+        log::info!("Authorization state: {:?}", *statuses.borrow());
         while statuses.changed().await.is_ok() {
             let status = *statuses.borrow_and_update();
+            log::info!("Authorization state: {status:?}");
             if app.emit(AUTHORIZATION_STATUS_EVENT, status).is_err() {
                 log::warn!("Authorization status could not be published.");
             }
@@ -336,6 +338,7 @@ fn main() {
             publish_authorization_status(app_handle, authorization.clone());
             let activation = activate_state_store();
             let issue = activation.as_ref().err().copied();
+            let local_state_ready = activation.is_ok();
             app.manage(issue);
             let pipeline = activation.as_ref().ok().map(|active| {
                 IntakePipeline::new(
@@ -375,6 +378,7 @@ fn main() {
             app.manage(monitoring);
             app.manage(authorization);
             setup_menubar(app)?;
+            log::info!("Desktop menu bar initialized; local history ready: {local_state_ready}");
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

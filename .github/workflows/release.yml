@@ -10,15 +10,21 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: 2
 
 jobs:
   release:
     name: Verify, bundle, and publish
-    runs-on: macos-15
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Require public Google Desktop OAuth configuration
+        env:
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+        run: bash scripts/validate-release-client-id.sh
 
       - name: Resolve toolchains
         id: toolchains
@@ -43,6 +49,7 @@ jobs:
         with:
           toolchain: ${{ steps.toolchains.outputs.rust }}
           components: clippy, rustfmt
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Install Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -64,59 +71,26 @@ jobs:
       - name: Run release gates
         run: npm run verify:code
 
-      - name: Require Apple release credentials
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        shell: bash
-        run: |
-          for name in \
-            APPLE_CERTIFICATE \
-            APPLE_CERTIFICATE_PASSWORD \
-            APPLE_SIGNING_IDENTITY \
-            APPLE_ID \
-            APPLE_PASSWORD \
-            APPLE_TEAM_ID
-          do
-            test -n "${!name}" || {
-              echo "::error::$name is required for a signed, notarized release"
-              exit 1
-            }
-          done
-
-      - name: Build signed and notarized macOS disk image
+      - name: Build universal macOS app
         env:
           CI: "true"
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: npm run tauri build
+          GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
+        run: |
+          npm run tauri -- build --ci --target universal-apple-darwin --bundles app --no-sign -- --locked
 
-      - name: Verify signature, notarization, and Gatekeeper
+      - name: Ad-hoc sign and verify native app
         shell: bash
         run: |
-          app="src-tauri/target/release/bundle/macos/OTPBar.app"
-          dmg="$(find src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' -print -quit)"
-          test -d "$app"
-          test -n "$dmg"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          xcrun stapler validate "$app"
-          xcrun stapler validate "$dmg"
-          spctl --assess --type execute --verbose=2 "$app"
-          spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/OTPBar.app"
+          bash scripts/sign-local-macos-app.sh "$app"
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/otpbar"
+          bash scripts/ci-native-smoke.sh "$app" disconnected
 
-      - name: Create checksums
-        shell: bash
+      - name: Create and verify disk image and checksums
         run: |
-          cd src-tauri/target/release/bundle/dmg
-          shasum -a 256 ./*.dmg > SHA256SUMS
+          bash scripts/package-local-macos-dmg.sh \
+            src-tauri/target/universal-apple-darwin/release/bundle/macos/OTPBar.app \
+            release-artifacts "OTPBar-${{ steps.toolchains.outputs.version }}-universal.dmg"
 
       - name: Publish GitHub release
         env:
@@ -125,7 +99,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" \
             --verify-tag \
-            --title "OTPBar $GITHUB_REF_NAME" \
-            --generate-notes \
-            src-tauri/target/release/bundle/dmg/*.dmg \
-            src-tauri/target/release/bundle/dmg/SHA256SUMS
+            --title "OTPBar $GITHUB_REF_NAME (ad-hoc signed, not notarized)" \
+            --notes-file docs/release-notes-install.md \
+            release-artifacts/*.dmg \
+            release-artifacts/SHA256SUMS

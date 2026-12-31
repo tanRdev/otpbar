@@ -47,6 +47,16 @@ The Rust core separates transport, interpretation, persistence, scheduling, auth
 
 For the detailed engineering rationale, see [the modernization specification](docs/modernization-spec.md), [implementation plan](docs/implementation-plan.md), and [architecture decisions](docs/adr/).
 
+## Install
+
+When a working release has been published, download its DMG and SHA256SUMS
+from [GitHub Releases](https://github.com/tanRdev/otpbar/releases) and verify
+the checksum before installing. Downloads are ad-hoc signed, **not Developer
+ID signed or notarized**. If you independently trust the app and macOS blocks
+the first launch, use [Apple's per-app Open Anyway guidance](https://support.apple.com/en-us/102445).
+See [install and update instructions](docs/release-notes-install.md).
+If a working configured release isn't available, build from source below.
+
 ## Build from source
 
 ### Requirements
@@ -99,7 +109,7 @@ The blocking gate covers formatting, linting, TypeScript, frontend tests, Rust t
 
 Security-sensitive design details and limitations—including APFS/SSD deletion semantics and fail-closed clipboard expiry—are documented in [the specification](docs/modernization-spec.md).
 
-The release workflow requires Developer ID signing, notarization, stapling, Gatekeeper verification, and SHA-256 checksums before publication. OTPBar currently uses manual updates; see [the release runbook](docs/releasing.md).
+The release workflow requires a real public Google Desktop OAuth client ID, ad-hoc app and DMG signatures, local startup verification, and SHA-256 checksums before publication. Artifacts are not notarized. OTPBar currently uses manual updates; see [the release runbook](docs/releasing.md).
 
 ## Contributing
 
@@ -109,4 +119,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Please run `npm run verify:code` before 
 
 [MIT](LICENSE)
 
-_Before publishing a release, verify the signed macOS bundle on a clean Mac; a source or frontend test is not a substitute for that check._
+_Before publishing, verify the ad-hoc signed application on a clean macOS profile and dedicated test mailbox; source tests or frontend mocks alone do not establish real Google authorization._

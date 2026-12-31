@@ -2,7 +2,7 @@ name: build-and-test
 
 on:
   push:
-    branches: [main]
+    branches: [main, maintenance/ad-hoc-release]
   pull_request:
     branches: [main]
 
@@ -12,7 +12,7 @@ env:
 jobs:
   build-and-test:
     name: Build and Test
-    runs-on: macos-15
+    runs-on: macos-26-intel
 
     steps:
       - name: Checkout
@@ -54,7 +54,7 @@ jobs:
             ~/.cargo/registry/
             ~/.cargo/git/db
             src-tauri/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
 
       - name: Install frontend dependencies
         run: npm ci
@@ -63,4 +63,12 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
 
       - name: Run blocking quality gates
-        run: npm run verify
+        run: npm run verify:code
+
+      - name: Build and sign local test app
+        run: |
+          npm run tauri -- build --ci --debug --bundles app --no-sign -- --locked
+          bash scripts/sign-local-macos-app.sh src-tauri/target/debug/bundle/macos/OTPBar.app
+
+      - name: Smoke native startup with disposable local state
+        run: bash scripts/ci-native-smoke.sh src-tauri/target/debug/bundle/macos/OTPBar.app
