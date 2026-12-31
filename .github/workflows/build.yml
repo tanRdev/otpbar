@@ -21,6 +21,9 @@ jobs:
       - name: Verify native runner environment
         run: bash scripts/ci-native-environment.sh
 
+      - name: Verify isolated native Keychain fixture
+        run: bash scripts/ci-native-smoke.sh --check-keychain-fixture
+
       - name: Resolve Rust toolchain
         id: rust-toolchain
         shell: bash

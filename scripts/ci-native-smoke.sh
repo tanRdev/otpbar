@@ -46,13 +46,20 @@ for home in (runner, fixture / "home"):
             print("Fixture crash report present but unavailable in expected format.", file=sys.stderr)
 PYREPORT
 }
-keychain="$scratch/smoke.keychain-db"
-previous_default="$(security default-keychain -d user | tr -d '"' | sed 's/^ *//')"
-previous_list=()
-while IFS= read -r item; do
-  item="$(printf '%s' "$item" | tr -d '"' | sed 's/^ *//')"
-  [[ -n "$item" ]] && previous_list+=("$item")
-done < <(security list-keychains -d user)
+# macOS resolves the default Keychain in the process's home preferences
+# domain. Provision it in the same isolated home used by BOTH launches.
+# Setting the runner's default and then starting the app with a different
+# HOME leaves the app with errSecNoDefaultKeychain.
+mkdir -p "$scratch/home/Library/Keychains" "$scratch/home/Library/Preferences" "$scratch/cwd"
+export HOME="$scratch/home"
+export CFFIXED_USER_HOME="$HOME"
+keychain="$HOME/Library/Keychains/otpbar-smoke.keychain-db"
+# Never rewrite an existing preferences domain (even on a hosted worker).
+if security default-keychain -d user >/dev/null 2>&1; then
+  echo "Refusing to replace an existing default Keychain in a supposedly fresh fixture home." >&2
+  rm -rf "$scratch"
+  exit 1
+fi
 pid=""
 stop_fixture() {
   if [[ -z "$pid" ]]; then return; fi
@@ -69,8 +76,6 @@ stop_fixture() {
 }
 cleanup() {
   stop_fixture
-  if [[ -n "$previous_default" ]]; then security default-keychain -d user -s "$previous_default" || true; fi
-  if (( ${#previous_list[@]} )); then security list-keychains -d user -s "${previous_list[@]}" || true; fi
   security delete-keychain "$keychain" >/dev/null 2>&1 || true
   rm -rf "$scratch"
 }
@@ -82,7 +87,20 @@ security unlock-keychain -p "$password" "$keychain"
 security default-keychain -d user -s "$keychain"
 security list-keychains -d user -s "$keychain"
 unset password
-mkdir -p "$scratch/home" "$scratch/cwd"
+# Assert the actual API target, not just success of the selection command.
+resolved="$(security default-keychain -d user | sed 's/^ *"//;s/"$//')"
+if [[ ! "$resolved" -ef "$keychain" ]]; then
+  echo "Fixture default Keychain does not resolve to its disposable file." >&2
+  exit 1
+fi
+# A separate process in exactly the app's environment must be able to
+# locate a harmless sentinel in the fixture. Never print password values.
+security add-generic-password -s otpbar-ci-fixture -a smoke-probe -w synthetic "$keychain"
+security find-generic-password -s otpbar-ci-fixture -a smoke-probe >/dev/null
+if [[ "$app" == --check-keychain-fixture ]]; then
+  echo "Isolated Keychain fixture verified."
+  exit 0
+fi
 app="$(cd "$(dirname "$app")" && pwd)/$(basename "$app")"
 case "$expected" in
   configuration_missing) auth_signal=ConfigurationMissing ;;
@@ -91,7 +109,7 @@ case "$expected" in
 esac
 for launch in 1 2; do
   logfile="$scratch/run-$launch.log"
-  (cd "$scratch/cwd"; exec env HOME="$scratch/home" CFFIXED_USER_HOME="$scratch/home" RUST_LOG=info RUST_BACKTRACE=1 \
+  (cd "$scratch/cwd"; exec env RUST_LOG=info RUST_BACKTRACE=1 \
     "$app/Contents/MacOS/otpbar") >"$logfile" 2>&1 &
   pid=$!
   ready=false
