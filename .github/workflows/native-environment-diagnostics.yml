@@ -1,0 +1,16 @@
+name: native-environment-diagnostics
+on:
+  push:
+    branches: [maintenance/ad-hoc-native-diagnostics]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [macos-26-intel, macos-15-intel]
+    runs-on: ${{ matrix.image }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: bash scripts/ci-native-environment.sh

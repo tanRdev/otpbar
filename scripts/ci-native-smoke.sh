@@ -10,6 +10,42 @@ set -euo pipefail
 app="${1:?app path required}"
 expected="${2:-configuration_missing}"
 scratch="$(mktemp -d "$RUNNER_TEMP/otpbar-smoke.XXXXXX")"
+runner_home="$HOME"
+# All logs are from this isolated test process. Record only its output and
+# relevant OS crash summaries, not other processes or Keychain contents.
+touch "$scratch/started"
+report_fixture_failure() {
+  echo "Native fixture failed on $(sw_vers -productVersion) ($(uname -m))." >&2
+  if [[ -f "$logfile" ]]; then
+    tail -100 "$logfile" | sed -e "s|$scratch|[fixture]|g" -e "s|$runner_home|[runner]|g" >&2
+  fi
+  python3 - "$runner_home" "$scratch" <<'PYREPORT'
+import json, pathlib, sys, time
+# Reports are generated asynchronously. Select only this process and this run.
+runner, fixture = map(pathlib.Path, sys.argv[1:])
+start = (fixture / "started").stat().st_mtime
+time.sleep(3)
+for home in (runner, fixture / "home"):
+    directory = home / "Library/Logs/DiagnosticReports"
+    if not directory.exists():
+        continue
+    for path in directory.glob("otpbar*.ips"):
+        if path.stat().st_mtime < start:
+            continue
+        try:
+            lines = path.read_text().splitlines()
+            crash = json.loads("\n".join(lines[1:]))
+            summary = {key: crash.get(key) for key in ("exception", "termination", "faultingThread")}
+            thread = crash.get("faultingThread")
+            if isinstance(thread, int):
+                frames = crash.get("threads", [])[thread].get("frames", [])[:12]
+                summary["frames"] = [frame.get("symbol", "[unknown]") for frame in frames]
+            text=json.dumps(summary, ensure_ascii=False).replace(str(runner), "[runner]").replace(str(fixture), "[fixture]")
+            print("Fixture crash summary:", text, file=sys.stderr)
+        except (OSError, json.JSONDecodeError, IndexError, ValueError):
+            print("Fixture crash report present but unavailable in expected format.", file=sys.stderr)
+PYREPORT
+}
 keychain="$scratch/smoke.keychain-db"
 previous_default="$(security default-keychain -d user | tr -d '"' | sed 's/^ *//')"
 previous_list=()
@@ -55,7 +91,7 @@ case "$expected" in
 esac
 for launch in 1 2; do
   logfile="$scratch/run-$launch.log"
-  (cd "$scratch/cwd"; exec env HOME="$scratch/home" CFFIXED_USER_HOME="$scratch/home" RUST_LOG=info \
+  (cd "$scratch/cwd"; exec env HOME="$scratch/home" CFFIXED_USER_HOME="$scratch/home" RUST_LOG=info RUST_BACKTRACE=1 \
     "$app/Contents/MacOS/otpbar") >"$logfile" 2>&1 &
   pid=$!
   ready=false
@@ -65,8 +101,8 @@ for launch in 1 2; do
       grep -Fq "Authorization state: $auth_signal" "$logfile"; then ready=true; break; fi
     sleep 1
   done
-  # Log only known markers; don't print arbitrary native diagnostics.
   if [[ "$ready" != true ]]; then
+    report_fixture_failure
     echo "Native startup did not reach an initialized menu bar, ready fixture history and expected authorization state." >&2
     exit 1
   fi
