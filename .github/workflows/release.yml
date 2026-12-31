@@ -26,6 +26,9 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ vars.GOOGLE_CLIENT_ID }}
         run: bash scripts/validate-release-client-id.sh
 
+      - name: Verify native runner environment
+        run: bash scripts/ci-native-environment.sh
+
       - name: Resolve toolchains
         id: toolchains
         shell: bash

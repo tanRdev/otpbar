@@ -276,6 +276,16 @@ fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
     tauri::generate_context!()
 }
 
+/// The Tauri setup hook runs synchronously on the desktop event-loop thread.
+/// Enter the framework-owned runtime only for actor construction: those
+/// constructors spawn Tokio tasks, but native window/menu operations must stay
+/// on the desktop thread and blocking startup reads remain outside the guard.
+fn with_desktop_runtime<R>(start: impl FnOnce() -> R) -> R {
+    let runtime = tauri::async_runtime::handle();
+    let _context = runtime.inner().enter();
+    start()
+}
+
 fn main() {
     dotenvy::dotenv().ok();
 
@@ -304,24 +314,28 @@ fn main() {
         .setup(|app| {
             let app_handle = app.handle().clone();
             #[cfg(target_os = "macos")]
-            let clipboard_actor = spawn_clipboard_actor(
-                pasteboard_clipboard::PasteboardClipboard::new(),
-                SystemClock,
-                TauriLeaseEventSink(app_handle.clone()),
-            );
-            #[cfg(not(target_os = "macos"))]
-            let clipboard_actor = {
-                log::warn!("{}", ATOMIC_CLEAR_LIMITATION);
+            let clipboard_actor = with_desktop_runtime(|| {
                 spawn_clipboard_actor(
-                    TauriClipboardAdapter::new(app_handle.clone()),
+                    pasteboard_clipboard::PasteboardClipboard::new(),
                     SystemClock,
                     TauriLeaseEventSink(app_handle.clone()),
                 )
+            });
+            #[cfg(not(target_os = "macos"))]
+            let clipboard_actor = {
+                log::warn!("{}", ATOMIC_CLEAR_LIMITATION);
+                with_desktop_runtime(|| {
+                    spawn_clipboard_actor(
+                        TauriClipboardAdapter::new(app_handle.clone()),
+                        SystemClock,
+                        TauriLeaseEventSink(app_handle.clone()),
+                    )
+                })
             };
             app.manage(clipboard_actor);
             let browser = Arc::new(TauriAuthorizationBrowser(app_handle.clone()));
             let repository = CredentialRepository::new(KeychainSecretStore);
-            let authorization = match GoogleConfiguration::from_build() {
+            let authorization = with_desktop_runtime(|| match GoogleConfiguration::from_build() {
                 Ok(configuration) => spawn_authorization(
                     repository,
                     Arc::new(GoogleAuthorization::new(configuration)),
@@ -334,7 +348,7 @@ fn main() {
                     browser,
                     SystemRandom,
                 ),
-            };
+            });
             publish_authorization_status(app_handle, authorization.clone());
             let activation = activate_state_store();
             let issue = activation.as_ref().err().copied();
@@ -348,7 +362,9 @@ fn main() {
                     Arc::new(TauriAcceptedCodeSink(app.handle().clone())),
                 )
             });
-            let monitoring = spawn_production_monitoring(authorization.clone(), pipeline);
+            let monitoring = with_desktop_runtime(|| {
+                spawn_production_monitoring(authorization.clone(), pipeline)
+            });
             publish_monitoring_health(app.handle().clone(), monitoring.clone());
             let readiness = migration_readiness(&activation);
             if let Ok(active) = activation {
@@ -732,6 +748,33 @@ mod ipc_acl_tests {
 
     impl LeaseEventSink for NoopLeaseEvents {
         fn publish(&self, _event: ClipboardLeaseEvent) {}
+    }
+
+    #[test]
+    fn desktop_setup_starts_actor_from_non_async_native_thread() {
+        // The production Tauri setup hook is synchronous on the desktop
+        // thread, not a Tokio test. No system clipboard or Keychain is used.
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let clipboard = MockClipboard::default();
+        let actor = with_desktop_runtime(|| {
+            assert!(tokio::runtime::Handle::try_current().is_ok());
+            spawn_clipboard_actor(clipboard.clone(), SystemClock, NoopLeaseEvents)
+        });
+        tauri::async_runtime::block_on(async {
+            actor
+                .copy(
+                    "QA fixture".to_owned(),
+                    LeaseDuration::try_from(Duration::from_secs(30)).unwrap(),
+                )
+                .await
+                .unwrap();
+            actor.shutdown().await;
+        });
+        assert_eq!(
+            clipboard.read_text().unwrap().as_deref(),
+            Some("QA fixture")
+        );
+        assert!(tokio::runtime::Handle::try_current().is_err());
     }
 
     #[derive(Default)]

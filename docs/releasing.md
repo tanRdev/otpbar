@@ -65,8 +65,11 @@ The existing native startup fixture tests exercise the production state
 initialization with fake secrets, migrated legacy records across restarts,
 busy state, corrupt records and a missing key.
 
-The separate hosted startup script launches the actual built app with a
-fresh state directory and temporary Keychain. It checks menu initialization,
+Before the build, an independent AppKit/WebKit probe creates a native status
+item, a transparent native window and a local HTML/JavaScript view, verifying
+the worker's GUI capabilities without accessing OTPBar storage. The separate
+hosted startup script launches the actual built app with a fresh state
+directory and temporary Keychain. It checks menu initialization,
 local readiness and the expected no-account authorization status twice.
 It must never run on the maintainer's everyday macOS login. It does not
 authenticate to Google, read email, certify Gatekeeper trust, click through
